@@ -96,7 +96,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.dir = tempfile.TemporaryDirectory()
         b.open_db(os.path.join(self.dir.name, "test.db"))
         b.CODE_WAIT, b.POLL, b.RETRY, b.FALLBACK_AFTER, b.SEARCH_MAX = 0.1, 0.01, 0.02, 0.1, 0.4
-        b.CANCEL_RETRY, b.RECHECK = 0.01, 0.02
+        b.CANCEL_RETRY, b.RECHECK, b.SLOW = 0.01, 0.02, 0.05
         b.sessions.clear()
         b.SITES.clear()
         FakeScreen.edits, FakeScreen.sent = [], []
@@ -137,7 +137,9 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.last()["status"], self.last()["code"]), ("code", "123456"))
         self.assertTrue(any("+12025550100" in x for x in FakeScreen.edits))
         self.assertIn("# `123456`", FakeScreen.edits[-1])
-        self.assertIn("Prendre un autre numéro", FakeScreen.edits[-1])
+        self.assertIn(b.AGAIN, FakeScreen.edits[-1])
+        self.assertIn("VOICI TON NUMÉRO", FakeScreen.edits[0])  # le numéro s'affiche directement
+        self.assertIn("**Aujourd'hui : 1 pris, 1 code, 0.05 $**", self.posts[-1])
         self.assertEqual((s.finished, s.cancelled), (["A-1"], []))
         self.assertFalse(any("0.05" in x or "**Site**" in x for x in FakeScreen.edits))
 
@@ -145,8 +147,8 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         a, c = self.sites(FakeSite("A"), FakeSite("B", code="999"))
         await b.click(fake_click())
         await self.settle()
-        self.assertIn("**Pas de code cette fois, ça arrive. Appuie sur le bouton, on t'en donne un autre.**",
-                      FakeScreen.edits[-1])
+        self.assertIn("Ça arrive très souvent", FakeScreen.edits[-1])
+        self.assertIn(b.AGAIN, FakeScreen.edits[-1])
         self.assertEqual((len(a.bought) + len(c.bought), a.cancelled), (1, ["A-1"]))
         self.assertEqual(self.last()["status"], "refunded")
         await b.click(fake_click(ephemeral=True))
@@ -157,6 +159,14 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         s = self.sites(FakeSite("A"))
         await asyncio.gather(*(b.click(fake_click()) for _ in range(5)))
         self.assertEqual(len(s.bought), 1)
+
+    async def test_compteur_du_va_dans_les_logs(self):
+        self.history("A", 2, 3, uid=VA)
+        self.history("A", 5, 5, uid=7)  # un autre VA ne compte pas
+        b.db.execute("UPDATE nums SET created=created-3*86400 WHERE activation=?", (f"hA{VA}0",))
+        row = b.q("SELECT * FROM nums WHERE activation=?", f"hA{VA}2")[0]
+        self.assertIn("Aujourd'hui : 2 pris, 1 code, 0.05 $", b.va_stats(row))
+        self.assertIn("En tout : 3 pris, 2 codes, 0.10 $", b.va_stats(row))
 
     async def test_plusieurs_va_en_parallele(self):
         s = self.sites(FakeSite("A", code="1"))
@@ -236,13 +246,13 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await b.click(fake_click())
         self.assertGreaterEqual(time.monotonic() - start, b.FALLBACK_AFTER)
         self.assertEqual(s.limits, [s.price])
-        self.assertIn("Recherche d'un numéro en cours", FakeScreen.edits[0])
+        self.assertIn("RESTE LÀ", FakeScreen.edits[0])  # seulement quand le stock est vide
 
     async def test_recherche_arretee(self):
         s = self.sites(FakeSite("A", price=0.15))
         await b.click(fake_click())
         self.assertEqual((s.bought, b.price_fallback()), ([], 0.05))
-        self.assertIn("Relancer la recherche", FakeScreen.edits[-1])
+        self.assertIn("RÉESSAYER", FakeScreen.edits[-1])
         self.assertEqual(b.sessions, {})
 
     async def test_achat_echoue_site_suivant(self):
@@ -406,7 +416,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         state.application_id, state.http._HTTPClient__session = 5, object()
         try:
             screen = self.real_screen("jeton", time.time() + 60)
-            for view in (b.view_search(), b.view_none(), b.view_number("+1", 1), b.view_code("+1", "2"), b.view_no_code()):
+            for view in (b.view_wait(), b.view_none(), b.view_number("+1", 1), b.view_code("+1", "2"), b.view_no_code()):
                 await screen.edit(view)
             await screen.send(b.view_late_code("+1", "2"))
             await self.real_screen("jeton", time.time() - 1).edit(b.view_none())  # trop vieux : rien n'est envoyé

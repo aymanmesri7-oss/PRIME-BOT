@@ -42,6 +42,7 @@ SEARCH_MAX = 12 * 60      # arrêt de la recherche (Discord coupe à 15 min)
 TOKEN_LIFE = 14.8 * 60    # durée pendant laquelle un message éphémère reste modifiable
 PAUSE = 5 * 60            # mise de côté d'un site en panne
 CANCEL_RETRY = 10
+SLOW = 8                  # rien ne s'affiche avant le numéro, sauf si la recherche dépasse ce délai
 CANCEL_GIVE_UP = 24 * 3600
 RECHECK = 60              # seconde vérification après un achat sans réponse
 LOW_BALANCE = 2.0
@@ -627,7 +628,7 @@ class Session:
     def __init__(self, uid, name):
         self.uid, self.name = uid, name
         self.screens = []
-        self.state = view_search
+        self.state = None  # rien à afficher tant que le numéro n'est pas là
         self.nid = None
 
     def add(self, screen):
@@ -667,7 +668,7 @@ async def click(inter):
         screen = Screen(inter.token, time.time() + TOKEN_LIFE, inter.message.id if mine else None)
         sess.add(screen)
         if not new:
-            return await screen.edit(sess.state())
+            return await screen.edit(sess.state()) if sess.state else None
         await run_session(sess)
     except Exception:
         log.exception("Erreur pendant la demande d'un VA")
@@ -678,8 +679,10 @@ async def click(inter):
 
 
 async def run_session(sess):
-    await sess.show(view_search)
-    sess.nid = await find_number(sess)
+    search = asyncio.ensure_future(find_number(sess))
+    if not (await asyncio.wait({search}, timeout=SLOW))[0]:
+        await sess.show(view_wait)
+    sess.nid = await search
     if not sess.nid:
         return await sess.show(view_none)
     sess.save_token()
@@ -724,7 +727,7 @@ def e(name):
 class NumberButton(ui.DynamicItem[ui.Button], template=r"prime:numero"):
     """Un seul identifiant pour tous les boutons : ils marchent encore après un redémarrage."""
 
-    def __init__(self, label="Prendre un autre numéro"):
+    def __init__(self, label):
         super().__init__(ui.Button(label=label, style=discord.ButtonStyle.danger, custom_id="prime:numero",
                                    emoji=emojis.get("prime_telephone")))
 
@@ -759,32 +762,44 @@ def view_panel(image):
         button="OBTENIR MON NUMÉRO", image=image)
 
 
-def view_search():
-    return card(f"## {e('prime_telephone')}Recherche d'un numéro en cours", "Reste ici, ton numéro arrive.")
+AGAIN = "PRENDRE UN AUTRE NUMÉRO"
+
+
+def view_wait():
+    """Seulement si aucun numéro n'est libre tout de suite."""
+    return card(f"## {e('prime_chrono')}RESTE LÀ, ÇA ARRIVE",
+                "**Aucun numéro libre à cette seconde.**\n**Dès qu'il y en a un, il s'affiche ici tout seul.**")
 
 
 def view_none():
-    return card(f"## {e('prime_attention')}Aucun numéro pour le moment", "Appuie sur le bouton pour relancer la recherche.",
-                button="Relancer la recherche")
+    return card(f"## {e('prime_attention')}PLUS DE NUMÉRO POUR L'INSTANT",
+                "**Réessaie dans quelques minutes.**", button="RÉESSAYER")
 
 
 def view_number(phone, deadline):
-    return card(f"## {e('prime_telephone')}Ton numéro", f"# `{phone}`", None,
-                f"Entre-le sur Instagram. Ton code s'affiche ici.\nTemps restant : <t:{int(deadline)}:R>")
+    return card(f"## {e('prime_telephone')}VOICI TON NUMÉRO", f"# `{phone}`",
+                f"{e('prime_un') or '**1.** '}**Appuie dessus pour le copier**\n"
+                f"{e('prime_deux') or '**2.** '}**Colle-le sur Instagram**\n"
+                f"{e('prime_trois') or '**3.** '}**Ton code arrive ici**", None,
+                f"{e('prime_chrono')}**Temps restant : <t:{int(deadline)}:R>**")
 
 
 def view_code(phone, code):
-    return card(f"## {e('prime_coeur')}Code reçu", f"# `{code}`", None, f"Numéro : `{phone}`",
-                button="Prendre un autre numéro")
+    return card(f"## {e('prime_valide')}TON CODE EST LÀ !", f"# `{code}`",
+                f"{e('prime_eclair')}**Appuie dessus pour le copier**", None,
+                f"{e('prime_telephone')}**Numéro :** `{phone}`", button=AGAIN)
 
 
 def view_late_code(phone, code):
-    return card(f"## {e('prime_coeur')}Code arrivé en retard", f"# `{code}`", None, f"Pour le numéro : `{phone}`")
+    return card(f"## {e('prime_valide')}TON CODE EST ENFIN LÀ !", f"# `{code}`",
+                f"{e('prime_eclair')}**Appuie dessus pour le copier**", None,
+                f"{e('prime_telephone')}**Pour le numéro :** `{phone}`")
 
 
 def view_no_code():
-    return card(f"{e('prime_attention')}**Pas de code cette fois, ça arrive. "
-                "Appuie sur le bouton, on t'en donne un autre.**", button="Prendre un autre numéro")
+    return card(f"## {e('prime_eclair')}PAS DE CODE ? C'EST NORMAL !",
+                f"{e('prime_coeur')}**Ça arrive très souvent, t'inquiète pas.**\n"
+                f"{e('prime_fusee')}**Prends un autre numéro et c'est bon !**", button=AGAIN)
 
 
 # ───────────────────────── Salon Log, alertes, résumé ─────────────────────────
@@ -808,6 +823,18 @@ async def post(view, mentions=NO_PING):
         log.error("Salon Log inaccessible (%s) : vérifie LOG_CHANNEL_ID et les permissions du bot", type(err).__name__)
 
 
+def va_stats(n):
+    """Ce que ce VA a pris, jusqu'à ce numéro compris."""
+    midnight = dt.datetime.fromtimestamp(n["created"], PARIS).replace(hour=0, minute=0, second=0, microsecond=0)
+    lines = []
+    for icon, label, since in (("prime_calendrier", "Aujourd'hui", midnight.timestamp()), ("prime_courbe", "En tout", 0)):
+        taken, codes, spent = q(
+            "SELECT COUNT(*), COALESCE(SUM(status='code'),0), COALESCE(SUM(CASE WHEN status='code' THEN price END),0) "
+            "FROM nums WHERE user_id=? AND given=1 AND id<=? AND created>=?", n["user_id"], n["id"], since)[0]
+        lines.append(f"{e(icon)}**{label} : {taken} pris, {codes} code{'s' if codes > 1 else ''}, {spent:.2f} $**")
+    return "\n".join(lines)
+
+
 async def log_num(nid):
     async with _log_locks.setdefault(nid, asyncio.Lock()):
         n = get_num(nid)
@@ -816,8 +843,9 @@ async def log_num(nid):
         view = card(f"### {e(icon)}{RESULTS[n['status']]}",
                     f"**VA** : <@{n['user_id']}> ({discord.utils.escape_markdown(n['user_name'])})\n"
                     f"**Numéro** : `{n['phone']}`\n**Code** : {'`' + n['code'] + '`' if n['code'] else 'aucun'}\n"
-                    f"**Site** : {n['site']}\n**Prix** : {n['price']:.4f} $\n"
-                    f"**Heure** : <t:{int(n['created'])}:f>\n**Attente** : {waited}")
+                    f"**Site** : {n['site']}\n**Prix** : {n['price']:.4g} $\n"
+                    f"**Heure** : <t:{int(n['created'])}:f>\n**Attente** : {waited}",
+                    None, va_stats(n))
         if n["log_msg"]:
             try:
                 msg = (await log_channel()).get_partial_message(n["log_msg"])
