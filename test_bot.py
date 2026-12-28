@@ -6,7 +6,6 @@ import os
 import tempfile
 import time
 import unittest
-import unittest.mock
 from types import SimpleNamespace as NS
 
 from aiohttp import ClientSession, ClientTimeout, web
@@ -322,29 +321,6 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         for part in ("**Numéros pris** : 6", "**Codes reçus** : 3", "50 %", "<@1> : 4 pris, 3 codes, 0.30 $",
                      "**MEILLEUR** **A** : 75 %", "B : indisponible"):
             self.assertIn(part, text)
-
-    async def test_simulation(self):
-        """Aucune connexion, un numéro sur deux reçoit un code, et chaque écran le signale."""
-        b.SIMULATION, b.http = True, None
-        try:
-            with unittest.mock.patch.dict(os.environ, {"HERO_API_KEY": "SECRET"}):
-                await b.start_sites()
-            self.assertTrue(all(isinstance(s, b.DemoSite) for s in b.SITES.values()) and len(b.SITES) == 3)
-            self.assertIsNone(b.http)
-            site = b.SITES["HeroSMS"]
-            sess = b.Session(VA, "x")
-            for has_code in (True, False):
-                row = b.get_num(await b.buy(site, sess, 0.1016))
-                old = f"{int(time.time()) - 200}-" + row["activation"].split("-", 1)[1]
-                self.assertEqual((await site.status(row["activation"]))[0], "wait")
-                self.assertEqual((await site.status(old))[0], "code" if has_code else "wait")
-                self.assertEqual((await site.cancel(row["activation"]), await site.cancel(old)),
-                                 (("wait", None), ("cancelled", None)))
-            for view in (b.view_panel(None), b.view_number("+1", 1), b.view_code("+1", "2")):
-                self.assertIn("SIMULATION", text_of(view))
-        finally:
-            b.SIMULATION = False
-        self.assertNotIn("SIMULATION", text_of(b.view_panel(None)))
 
     async def test_prix_saisi(self):
         self.assertEqual(b.parse_price("0,15 $"), 0.15)

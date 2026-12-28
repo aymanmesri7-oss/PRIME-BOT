@@ -5,7 +5,6 @@ import datetime as dt
 import json
 import logging
 import os
-import random
 import re
 import sqlite3
 import time
@@ -30,7 +29,6 @@ GUILD_ID = int(env("GUILD_ID") or 0)
 LOG_CHANNEL_ID = int(env("LOG_CHANNEL_ID") or 0)
 ALERT_USER_IDS = [int(x) for x in re.findall(r"\d+", env("ALERT_USER_IDS"))]
 DB_PATH = env("DB_PATH") or "prime.db"
-SIMULATION = env("SIMULATION") == "1"  # faux sites : aucune clé lue, aucun achat, base séparée
 BANNER = Path(__file__).parent / "assets" / "numero-usa.png"
 PARIS = ZoneInfo("Europe/Paris")
 RED = 0xE0142F
@@ -339,45 +337,6 @@ class FiveSim(Site):
         await self.ask(f"user/finish/{act}")
 
 
-class DemoSite(Site):
-    """Faux site du mode simulation. Un numéro sur deux reçoit un code."""
-
-    def __init__(self, name, price):
-        super().__init__("")
-        self.name, self.price = name, price
-
-    async def balance(self):
-        return 10.0
-
-    async def cheapest(self):
-        return self.price
-
-    async def buy(self, limit):
-        await asyncio.sleep(1)
-        if self.price > limit:
-            raise NoNumber
-        count = q("SELECT COUNT(*) FROM nums")[0][0]
-        code = random.randint(100000, 999999) if count % 2 else 0
-        # Tout est dans l'identifiant, donc la simulation survit aussi à un redémarrage.
-        return Bought(f"{int(time.time())}-{code}-{count}", f"+1202555{random.randint(100, 199):04d}", self.price, time.time())
-
-    async def active(self):
-        return []
-
-    async def ready(self, act):
-        pass
-
-    async def status(self, act):
-        born, code, _ = act.split("-")
-        return ("code", code) if code != "0" and time.time() - int(born) > 15 else ("wait", None)
-
-    async def cancel(self, act):
-        return ("cancelled" if time.time() - int(act.split("-")[0]) > 120 else "wait"), None
-
-    async def finish(self, act):
-        pass
-
-
 SITES: dict[str, Site] = {}
 http: aiohttp.ClientSession = None
 
@@ -385,11 +344,6 @@ http: aiohttp.ClientSession = None
 async def start_sites():
     """Prépare les sites dont la clé est présente."""
     global http
-    if SIMULATION:
-        log.warning("MODE SIMULATION : faux numéros, aucun achat")
-        for site in (DemoSite("HeroSMS", 0.08), DemoSite("Tiger-SMS", 0.09), DemoSite("5SIM", 0.1)):
-            SITES[site.name] = site
-        return
     http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10))
     makers = {
         "HeroSMS": ("HERO_API_KEY", lambda k: HandlerSite(
@@ -786,8 +740,6 @@ def card(*parts, button=None, image=None):
         box.add_item(ui.MediaGallery(discord.MediaGalleryItem(image)))
     for part in parts:
         box.add_item(ui.Separator() if part is None else ui.TextDisplay(part))
-    if SIMULATION:
-        box.add_item(ui.TextDisplay("-# SIMULATION : faux numéros et faux codes, aucun achat."))
     if button:
         box.add_item(ui.ActionRow(NumberButton(button)))
     return ui.LayoutView(timeout=None).add_item(box)
@@ -1066,7 +1018,7 @@ async def main():
         raise SystemExit("Il manque DISCORD_TOKEN ou GUILD_ID")
     if not env("DB_PATH"):
         log.warning("DB_PATH absent : les données seront effacées au prochain déploiement")
-    open_db(DB_PATH + ".simulation" if SIMULATION else DB_PATH)
+    open_db(DB_PATH)
     async with bot:
         await bot.start(env("DISCORD_TOKEN"))
 
