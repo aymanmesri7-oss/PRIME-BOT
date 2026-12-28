@@ -27,6 +27,7 @@ def env(key, default=""):
 
 GUILD_ID = int(env("GUILD_ID") or 0)
 LOG_CHANNEL_ID = int(env("LOG_CHANNEL_ID") or 0)
+PANEL_CHANNEL_ID = int(env("PANEL_CHANNEL_ID") or 0)  # facultatif : panneau publié tout seul, une fois
 ALERT_USER_IDS = [int(x) for x in re.findall(r"\d+", env("ALERT_USER_IDS"))]
 DB_PATH = env("DB_PATH") or "prime.db"
 BANNER = Path(__file__).parent / "assets" / "numero-usa.png"
@@ -940,6 +941,7 @@ class Bot(commands.Bot):
         log.info("Connecté : %s", self.user)
         if guild := self.get_guild(GUILD_ID):
             self.show_log_channels(guild)
+            await auto_panel()
         else:
             perms = discord.Permissions(view_channel=True, send_messages=True, attach_files=True, read_message_history=True)
             log.warning("Pas encore sur le serveur. Invitation : %s", discord.utils.oauth_url(
@@ -966,15 +968,32 @@ class Bot(commands.Bot):
 bot = Bot()
 
 
+async def publish_panel(channel):
+    files = [discord.File(BANNER)] if BANNER.exists() else []
+    await channel.send(view=view_panel(f"attachment://{BANNER.name}" if files else None), files=files)
+    return bool(files)
+
+
+async def auto_panel():
+    key = f"panneau:{PANEL_CHANNEL_ID}"
+    if not PANEL_CHANNEL_ID or kv_get(key):
+        return
+    try:
+        await publish_panel(bot.get_channel(PANEL_CHANNEL_ID) or await bot.fetch_channel(PANEL_CHANNEL_ID))
+    except (discord.DiscordException, aiohttp.ClientError) as err:
+        return log.error("Panneau non publié : %s", err)
+    kv_set(key, int(time.time()))
+    log.info("Panneau publié dans le salon %s", PANEL_CHANNEL_ID)
+
+
 @bot.tree.command(name="installer", description="Publie le visuel et le bouton dans ce salon")
 @app_commands.guild_only()
 @app_commands.default_permissions(administrator=True)
 @app_commands.checks.has_permissions(administrator=True)
 async def installer(inter: discord.Interaction):
     await inter.response.defer(ephemeral=True)
-    files = [discord.File(BANNER)] if BANNER.exists() else []
-    await inter.channel.send(view=view_panel(f"attachment://{BANNER.name}" if files else None), files=files)
-    await inter.followup.send(view=card("Panneau publié." if files else "Panneau publié, mais le visuel est absent."))
+    banner = await publish_panel(inter.channel)
+    await inter.followup.send(view=card("Panneau publié." if banner else "Panneau publié, mais le visuel est absent."))
 
 
 def parse_price(text):

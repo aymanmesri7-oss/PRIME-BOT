@@ -322,6 +322,25 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                      "**MEILLEUR** **A** : 75 %", "B : indisponible"):
             self.assertIn(part, text)
 
+    async def test_panneau_publie_une_seule_fois(self):
+        sent, fail = [], True
+
+        async def send(**kw):
+            if fail:
+                raise b.discord.DiscordException("refus")
+            sent.append(kw)
+        old = b.PANEL_CHANNEL_ID, b.bot.get_channel
+        b.PANEL_CHANNEL_ID, b.bot.get_channel = 5, lambda _id: NS(send=send)
+        try:
+            await b.auto_panel()  # échec : sera retenté au prochain démarrage
+            fail = False
+            await b.auto_panel()
+            await b.auto_panel()
+        finally:
+            b.PANEL_CHANNEL_ID, b.bot.get_channel = old
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(len(sent[0]["files"]), 1)
+
     async def test_prix_saisi(self):
         self.assertEqual(b.parse_price("0,15 $"), 0.15)
         for bad in ("0", "-1", "abc", "inf", "nan"):
