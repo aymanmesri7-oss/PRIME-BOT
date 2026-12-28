@@ -194,7 +194,18 @@ class Tests(unittest.IsolatedAsyncioTestCase):
     async def test_prix_maximum(self):
         cher, ok = self.sites(FakeSite("A", price=0.2), FakeSite("B", price=0.1, code="1"))
         await b.click(fake_click())
-        self.assertEqual((cher.bought, ok.bought, ok.limits), ([], ["B-1"], [0.1016]))
+        self.assertEqual((cher.bought, ok.bought, ok.limits), ([], ["B-1"], [ok.price]))
+
+    async def test_prix_le_plus_bas_d_abord(self):
+        """0,05 $ demandé en premier ; le plafond ne sert que si ce prix n'est plus en stock."""
+        s = self.sites(FakeSite("A", price=0.05))
+        self.assertEqual((await b.find_number(b.Session(VA, "x")) is not None, s.limits), (True, [0.05]))
+        s.price, s.limits = 0.07, []
+
+        async def stale():
+            return 0.05
+        s.cheapest = stale
+        self.assertEqual((await b.find_number(b.Session(VA, "x")) is not None, s.limits), (True, [0.05, 0.1016]))
 
     async def test_site_qui_facture_trop_cher(self):
         s = self.sites(FakeSite("A", code=None))
@@ -213,7 +224,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         start = time.monotonic()
         await b.click(fake_click())
         self.assertGreaterEqual(time.monotonic() - start, b.FALLBACK_AFTER)
-        self.assertEqual(s.limits, [0.16])
+        self.assertEqual(s.limits, [s.price])
         self.assertIn("Recherche d'un numéro en cours", FakeScreen.edits[0])
 
     async def test_recherche_arretee(self):

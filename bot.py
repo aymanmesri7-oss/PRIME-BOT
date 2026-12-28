@@ -399,7 +399,7 @@ async def candidates(uid, limit):
             await site_problem(site, price)
         elif price is not None and price <= limit:
             prices[site.name] = price
-    return [SITES[n] for n in rank(prices, last_failed_site(uid))]
+    return [(SITES[n], prices[n]) for n in rank(prices, last_failed_site(uid))]
 
 
 async def site_problem(site, err):
@@ -513,11 +513,13 @@ async def find_number(sess):
     while True:
         elapsed = time.monotonic() - start
         limit = price_fallback() if elapsed >= FALLBACK_AFTER else price_normal()
-        for site in await candidates(sess.uid, limit):
-            if time.monotonic() - start >= SEARCH_MAX:
-                return None
-            if nid := await buy(site, sess, limit):
-                return nid
+        for site, cheapest in await candidates(sess.uid, limit):
+            # Le site peut facturer jusqu'au plafond envoyé : on demande d'abord son prix le plus bas.
+            for cap in dict.fromkeys((cheapest, limit)):
+                if time.monotonic() - start >= SEARCH_MAX:
+                    return None
+                if nid := await buy(site, sess, cap):
+                    return nid
         if time.monotonic() - start + RETRY >= SEARCH_MAX:
             return None
         await asyncio.sleep(RETRY)
