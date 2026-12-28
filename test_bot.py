@@ -192,12 +192,23 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(b.rank({"A": 0.09, "B": 0.01}), ["A", "B"])
 
     async def test_prix_maximum(self):
+        b.kv_set("prix_normal", 0.1016)
         cher, ok = self.sites(FakeSite("A", price=0.2), FakeSite("B", price=0.1, code="1"))
         await b.click(fake_click())
         self.assertEqual((cher.bought, ok.bought, ok.limits), ([], ["B-1"], [ok.price]))
 
+    async def test_jamais_au_dessus_de_5_centimes(self):
+        """Sans changement par /prix, un numéro à 0,053 $ n'est jamais acheté, même après 1 min."""
+        s = self.sites(FakeSite("A", price=0.053))
+        self.assertIsNone(await b.find_number(b.Session(VA, "x")))
+        self.assertEqual((s.bought, s.limits), ([], []))
+        s.price = 0.05
+        self.assertIsNotNone(await b.find_number(b.Session(VA, "x")))
+        self.assertEqual(s.limits, [0.05])
+
     async def test_prix_le_plus_bas_d_abord(self):
         """0,05 $ demandé en premier ; le plafond ne sert que si ce prix n'est plus en stock."""
+        b.kv_set("prix_normal", 0.1016)
         s = self.sites(FakeSite("A", price=0.05))
         self.assertEqual((await b.find_number(b.Session(VA, "x")) is not None, s.limits), (True, [0.05]))
         s.price, s.limits = 0.07, []
@@ -230,7 +241,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
     async def test_recherche_arretee(self):
         s = self.sites(FakeSite("A", price=0.15))
         await b.click(fake_click())
-        self.assertEqual((s.bought, b.price_fallback()), ([], 0.1016))
+        self.assertEqual((s.bought, b.price_fallback()), ([], 0.05))
         self.assertIn("Relancer la recherche", FakeScreen.edits[-1])
         self.assertEqual(b.sessions, {})
 

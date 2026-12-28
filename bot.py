@@ -45,7 +45,7 @@ CANCEL_RETRY = 10
 CANCEL_GIVE_UP = 24 * 3600
 RECHECK = 60              # seconde vérification après un achat sans réponse
 LOW_BALANCE = 2.0
-DEFAULT_PRICE = 0.1016
+DEFAULT_PRICE = 0.05
 
 
 # ───────────────────────── Base de données ─────────────────────────
@@ -941,6 +941,7 @@ class Bot(commands.Bot):
 
     async def on_ready(self):
         log.info("Connecté : %s", self.user)
+        log.info("Prix maximum : %.4f $, secours : %.4f $", price_normal(), price_fallback())
         if guild := self.get_guild(GUILD_ID):
             self.show_log_channels(guild)
             await auto_panel()
@@ -1006,7 +1007,7 @@ def parse_price(text):
 
 
 @bot.tree.command(name="prix", description="Affiche ou change le prix normal et le prix de secours")
-@app_commands.describe(normal="Nouveau prix normal en dollars, ex : 0,1016",
+@app_commands.describe(normal="Nouveau prix normal en dollars, ex : 0,05",
                        secours="Nouveau prix de secours en dollars, ex : 0,15")
 @app_commands.guild_only()
 @app_commands.default_permissions(administrator=True)
@@ -1015,7 +1016,7 @@ async def prix(inter: discord.Interaction, normal: str = None, secours: str = No
     try:
         new = {k: parse_price(v) for k, v in (("prix_normal", normal), ("prix_secours", secours)) if v}
     except ValueError:
-        return await inter.response.send_message(view=card("Prix non compris. Exemple : 0,1016"), ephemeral=True)
+        return await inter.response.send_message(view=card("Prix non compris. Exemple : 0,05"), ephemeral=True)
     for key, value in new.items():
         kv_set(key, value)
     await inter.response.send_message(ephemeral=True, view=card(
